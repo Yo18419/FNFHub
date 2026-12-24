@@ -1,0 +1,999 @@
+-- FNF 自動遊玩中心
+-- 載入器會列出所有已發布項目、自動辨識遊戲，並執行對應腳本。
+--   getgenv().FNFLoaderHub.{run, auto, detect, start, stop, destroy}
+--
+-- 此介面不會自行開始歌曲或回合，只會執行你選擇的項目
+-- （若選擇的項目不屬於目前遊戲，則改為執行該遊戲的預設項目。）
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+
+local ENV = _G
+if type(getgenv) == "function" then
+    local ok, env = pcall(getgenv)
+    if ok and type(env) == "table" then
+        ENV = env
+    end
+end
+
+pcall(function()
+    if ENV.FNFLoaderHub and type(ENV.FNFLoaderHub.destroy) == "function" then
+        ENV.FNFLoaderHub.destroy()
+    end
+end)
+
+local lp = Players.LocalPlayer
+local LS = loadstring or ENV.loadstring
+
+local BASE = "https://funky-autoplay-iw3xsuzux38.qoder.website/"
+
+-- 色彩配置
+local INK = Color3.fromRGB(236, 238, 248)
+local DIM = Color3.fromRGB(140, 146, 168)
+local BG0 = Color3.fromRGB(12, 14, 22)
+local BG1 = Color3.fromRGB(8, 9, 15)
+local CARD = Color3.fromRGB(20, 24, 35)
+local CARD2 = Color3.fromRGB(26, 32, 46)
+local STROKE = Color3.fromRGB(42, 50, 70)
+local ACCENT = Color3.fromRGB(91, 140, 255)
+local ACCENT2 = Color3.fromRGB(122, 92, 255)
+local OK = Color3.fromRGB(46, 230, 168)
+local WARN = Color3.fromRGB(255, 152, 122)
+
+local GAMES = {
+    ff = { label = "Funky Friday", short = "FF", accent = ACCENT, ids = { [6447798030] = true } },
+    duels = { label = "Funky Duels", short = "DUELS", accent = Color3.fromRGB(178, 108, 255), ids = {} },
+    remix = { label = "Basically FNF Remix", short = "REMIX", accent = Color3.fromRGB(255, 138, 92), ids = {} },
+    bloxxin = { label = "Bloxxin", short = "BLOXXIN", accent = Color3.fromRGB(96, 220, 140), ids = { [7603193259] = true } },
+    rosu = { label = "rosu!mania", short = "ROSU", accent = Color3.fromRGB(255, 74, 138), ids = { [9051087354] = true } },
+    gts = { label = "猜猜誰是拍擊者", short = "GTS", accent = Color3.fromRGB(53, 208, 138), ids = { [106683702021527] = true } },
+}
+
+-- 顯示順序；每個遊戲第一個預設項目會作為自動執行目標
+local SCRIPTS = {
+    { file = "autoplay_hub.lua", game = "ff", label = "自動遊玩中心", desc = "控制面板＋自動遊玩 v2", star = true },
+    { file = "funky_duels_auto.lua", game = "duels", label = "Funky Duels 自動遊玩", desc = "音符判定自動化", star = true },
+    { file = "fnf_remix_hub.lua", game = "remix", label = "Basically FNF Remix", desc = "自動遊玩＋視覺效果", star = true },
+    { file = "bloxxin_hub.lua", game = "bloxxin", label = "Bloxxin 控制中心", desc = "自動遊玩＋開始格", star = true },
+    { file = "rosu_hub.lua", game = "rosu", label = "rosu!mania 控制中心", desc = "自動遊玩＋統計資料", star = true },
+    { file = "gts_dodge.lua", game = "gts", label = "GTS 自動遊玩", desc = "自動閃避＋拍擊", star = true },
+}
+
+local DEFAULT = {}
+for _, s in ipairs(SCRIPTS) do
+    if s.star and not DEFAULT[s.game] then
+        DEFAULT[s.game] = s
+    end
+end
+
+local STATE = {
+    enabled = true,
+    game = nil,
+    reason = "",
+    running = nil,
+    autoSwap = true,
+    lastDetect = 0,
+    lastSwap = 0,
+    busy = false,
+}
+local CACHE = {}
+
+-- ---------------------------------------------------------------- 遊戲偵測
+
+local function playerGui()
+    return lp and lp:FindFirstChild("PlayerGui") or nil
+end
+
+local function scanGuiForGer()
+    local pg = playerGui()
+    if not pg then
+        return nil
+    end
+    local seen = 0
+    for _, d in ipairs(pg:GetDescendants()) do
+        seen = seen + 1
+        if seen > 4000 then
+            break
+        end
+        local n = d.Name
+        if n == "NewArrow" then
+            return "duels", "偵測到 HUD 箭頭"
+        end
+        if n == "Window" and d:FindFirstChild("Game") then
+            return "ff", "偵測到遊戲介面"
+        end
+    end
+    return nil
+end
+
+local function detectGame()
+    if lp and lp.Parent == nil then
+        return nil, "找不到玩家"
+    end
+    local pid = game.PlaceId
+    for key, g in pairs(GAMES) do
+        if g.ids[pid] then
+            return key, "遊戲 PlaceId：" .. tostring(pid)
+        end
+    end
+    local name = string.lower(tostring(game.Name or ""))
+    local hints = {
+        { "funky friday", "ff" },
+        { "funky duel", "duels" },
+        { "basically", "remix" },
+        { "remix", "remix" },
+        { "bloxxin", "bloxxin" },
+        { "rosu", "rosu" },
+        { "mania", "rosu" },
+        { "guess", "gts" },
+        { "slapper", "gts" },
+    }
+    for _, hint in ipairs(hints) do
+        if string.find(name, hint[1], 1, true) then
+            return hint[2], "依遊戲名稱辨識"
+        end
+    end
+    return scanGuiForGer()
+end
+
+-- ---------------------------------------------------------------- 執行管理
+
+local function cleanupPrevious()
+    local keys = {}
+    for key, value in pairs(ENV) do
+        if type(key) == "string" and type(value) == "table" and type(value.destroy) == "function" then
+            if string.sub(key, 1, 8) == "AutoPlay" or string.sub(key, 1, 10) == "FunkyDuels" or string.sub(key, 1, 4) == "Rosu" or string.sub(key, 1, 3) == "Gts" then
+                table.insert(keys, key)
+            end
+        end
+    end
+    for _, key in ipairs(keys) do
+        pcall(ENV[key].destroy)
+    end
+    pcall(function()
+        local pg = playerGui()
+        for _, name in ipairs({ "AutoPlayHub", "FunkyDuelsAuto", "AutoPlayHUD", "FNFHub", "FNF3Hub", "RosuHub", "GtsDodge" }) do
+            local gui = pg and pg:FindFirstChild(name)
+            if gui then
+                gui:Destroy()
+            end
+        end
+    end)
+end
+
+local function fetchSource(file)
+    if CACHE[file] then
+        return CACHE[file]
+    end
+    local url = BASE .. file
+    local ok, body = pcall(function()
+        return game:HttpGet(url)
+    end)
+    if (not ok or type(body) ~= "string" or not string.find(body, "table.concat", 1, true)) then
+        local ok2, body2 = pcall(function()
+            return game:HttpGet(url .. "?t=" .. tostring(os.time()))
+        end)
+        if ok2 and type(body2) == "string" and string.find(body2, "table.concat", 1, true) then
+            body, ok = body2, true
+        end
+    end
+    if not ok or type(body) ~= "string" or not string.find(body, "table.concat", 1, true) then
+        return nil, "無法下載 " .. file
+    end
+    CACHE[file] = body
+    return body
+end
+
+-- ---------------------------------------------------------------- 介面
+
+local function mk(class, props, parent)
+    local inst = Instance.new(class)
+    for k, v in pairs(props) do
+        if k ~= "Parent" then
+            inst[k] = v
+        end
+    end
+    if parent then
+        inst.Parent = parent
+    end
+    return inst
+end
+
+local function corner(inst, radius)
+    mk("UICorner", { CornerRadius = UDim.new(0, radius or 10) }, inst)
+end
+
+local function stroke(inst, color, thickness, transparency)
+    return mk("UIStroke", {
+        Color = color or STROKE,
+        Thickness = thickness or 1,
+        Transparency = transparency or 0,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    }, inst)
+end
+
+local function gradient(inst, a, b, rot)
+    return mk("UIGradient", {
+        Color = ColorSequence.new(a, b),
+        Rotation = rot or 0,
+    }, inst)
+end
+
+local function tween(inst, props, time)
+    local t = TweenService:Create(inst, TweenInfo.new(time or 0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props)
+    t:Play()
+    return t
+end
+
+local UI = {}
+local toastQueue = {}
+
+local function toast(text, color)
+    if not UI.toast then
+        return
+    end
+    UI.toast.Text = text
+    UI.toast.TextColor3 = color or INK
+    UI.toast.Position = UDim2.fromScale(0.5, 1)
+    tween(UI.toast, { Position = UDim2.new(0.5, 0, 1, -26), BackgroundTransparency = 0.05, TextTransparency = 0 }, 0.18)
+    task.delay(2.2, function()
+        if UI.toast.Text == text then
+            tween(UI.toast, { BackgroundTransparency = 1, TextTransparency = 1 }, 0.3)
+        end
+    end)
+end
+
+local function setStatus(text, color)
+    if UI.status then
+        UI.status.Text = text
+        UI.status.TextColor3 = color or DIM
+    end
+end
+local rowsByFile = {}
+local function setRowState(entry, text, color)
+    local row = rowsByFile[entry.file]
+    if row and row.button then
+        row.button.Text = text
+        row.button.TextColor3 = color or INK
+    end
+end
+
+local function refreshBadge()
+    local key, why = detectGame()
+    STATE.game = key
+    STATE.reason = why or "尚未辨識"
+    if not UI.badge then
+        return key
+    end
+    if key then
+        local g = GAMES[key]
+        UI.badge.Text = "●  " .. g.label
+        UI.badge.TextColor3 = g.accent
+        UI.subtitle.Text = "已辨識遊戲・" .. tostring(why)
+        UI.autoBtn.Text = "啟動：" .. g.label
+    else
+        UI.badge.Text = "● 尚未辨識遊戲"
+        UI.badge.TextColor3 = WARN
+        UI.subtitle.Text = "請進入歌曲，讓程式辨識遊戲"
+        UI.autoBtn.Text = "啟動（尚未辨識）"
+    end
+    return key
+end
+
+local function runEntry(entry, origin)
+    if STATE.busy then
+        toast("已有項目正在載入…", WARN)
+        return false
+    end
+    if not entry then
+        setStatus("沒有可啟動的項目", WARN)
+        return false
+    end
+    if not LS then
+        toast("執行環境不支援 loadstring", WARN)
+        return false
+    end
+    STATE.busy = true
+    setRowState(entry, "載入中…", ACCENT)
+    setStatus("正在下載 " .. entry.file, DIM)
+    task.spawn(function()
+        local body, err = fetchSource(entry.file)
+        if not body then
+            STATE.busy = false
+            setRowState(entry, "失敗", WARN)
+            setStatus(tostring(err), WARN)
+            toast(tostring(err), WARN)
+            return
+        end
+        setStatus("正在載入 " .. entry.label, DIM)
+        local fn, perr = LS(body, "@" .. entry.file)
+        if not fn then
+            STATE.busy = false
+            setRowState(entry, "語法錯誤", WARN)
+            setStatus("載入失敗：" .. tostring(perr), WARN)
+            return
+        end
+        cleanupPrevious()
+        local ok, runErr = pcall(fn)
+        STATE.busy = false
+        if ok then
+            STATE.running = entry.file
+            STATE.lastSwap = os.clock()
+            setRowState(entry, "執行中", OK)
+            local originText = origin == "api" and "外部呼叫" or tostring(origin or "手動")
+            setStatus(entry.label .. " 已載入・" .. originText, OK)
+            toast(entry.label .. " 已載入", OK)
+            for file, r in pairs(rowsByFile) do
+                if file ~= entry.file and r.button and r.button.Text == "執行中" then
+                    r.button.Text = "啟動"
+                    r.button.TextColor3 = INK
+                end
+            end
+        else
+            STATE.running = nil
+            setRowState(entry, "錯誤", WARN)
+            setStatus("執行錯誤：" .. tostring(runErr), WARN)
+            toast("執行錯誤：" .. entry.label, WARN)
+        end
+    end)
+    return true
+end
+
+local function entryGameOf(file)
+    for _, s in ipairs(SCRIPTS) do
+        if s.file == file then
+            return s.game
+        end
+    end
+    return nil
+end
+
+-- 選擇正確的腳本：若點選的項目不屬於目前遊戲，就改用該遊戲的預設項目。
+local function resolveEntry(entry)
+    local key = refreshBadge()
+    if not key then
+        return entry, false
+    end
+    if entry.game == key then
+        return entry, false
+    end
+    local alt = DEFAULT[key]
+    if not alt then
+        return nil, false
+    end
+    return alt, true
+end
+
+local function requestRun(entry)
+    local target, swapped = resolveEntry(entry)
+    if not target then
+        toast("找不到對應項目：" .. STATE.reason, WARN)
+        return
+    end
+    if swapped then
+        toast(entry.label .. " 屬於 " .. GAMES[entry.game].label .. "，正在啟動 " .. target.label, WARN)
+        runEntry(target, "自動切換")
+    else
+        runEntry(target, "手動")
+    end
+end
+
+local function buildUI()
+    if not lp then
+        return
+    end
+    local pg = playerGui()
+    local old = pg and pg:FindFirstChild("FNFLoaderHub")
+    if old then
+        old:Destroy()
+    end
+
+    local gui = mk("ScreenGui", {
+        Name = "FNFLoaderHub",
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        DisplayOrder = 60,
+    }, playerGui())
+    UI.gui = gui
+
+    local panel = mk("Frame", {
+        Name = "Panel",
+        Size = UDim2.fromOffset(360, 420),
+        Position = UDim2.new(0.5, 0, 0.5, 0),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        BackgroundColor3 = BG0,
+        BorderSizePixel = 0,
+        ClipsDescendants = true,
+    }, gui)
+    corner(panel, 18)
+    local panelScale = mk("UIScale", { Scale = 1 }, panel)
+    local camera = workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize or Vector2.new(800, 600)
+    local fitScale = math.min((viewport.X - 24) / 360, (viewport.Y - 24) / 420, 1)
+    panelScale.Scale = math.max(0.65, fitScale)
+    local rainbowStroke = stroke(panel, Color3.fromRGB(255, 0, 0), 2, 0)
+    local rainbowConn
+    rainbowConn = RunService.RenderStepped:Connect(function()
+        if not panel.Parent then
+            if rainbowConn then rainbowConn:Disconnect() end
+            return
+        end
+        rainbowStroke.Color = Color3.fromHSV((os.clock() * 0.12) % 1, 0.9, 1)
+    end)
+    local bgGrad = mk("UIGradient", {
+        Color = ColorSequence.new(BG1, BG0),
+        Rotation = 90,
+    }, panel)
+
+    -- 頂部光暈
+    local glow = mk("Frame", {
+        Size = UDim2.new(1, 0, 0, 120),
+        BackgroundColor3 = ACCENT,
+        BackgroundTransparency = 0,
+        BorderSizePixel = 0,
+        ZIndex = 1,
+    }, panel)
+    mk("UIGradient", {
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0.86),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+        Rotation = 90,
+    }, glow)
+
+    -- 標題列
+    local header = mk("Frame", {
+        Name = "Header",
+        Size = UDim2.new(1, 0, 0, 66),
+        BackgroundTransparency = 1,
+        ZIndex = 2,
+    }, panel)
+
+    local logo = mk("Frame", {
+        Size = UDim2.fromOffset(38, 38),
+        Position = UDim2.fromOffset(16, 14),
+        BackgroundColor3 = ACCENT,
+        BorderSizePixel = 0,
+        ZIndex = 2,
+    }, header)
+    corner(logo, 12)
+    gradient(logo, ACCENT, ACCENT2, 135)
+    mk("TextLabel", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        Text = "FNF",
+        TextColor3 = Color3.fromRGB(10, 12, 20),
+        Font = Enum.Font.GothamBlack,
+        TextSize = 14,
+        ZIndex = 3,
+    }, logo)
+
+    mk("TextLabel", {
+        Size = UDim2.new(1, -140, 0, 24),
+        Position = UDim2.fromOffset(64, 14),
+        BackgroundTransparency = 1,
+        Text = "FNF 自動遊玩中心",
+        TextColor3 = INK,
+        Font = Enum.Font.GothamBold,
+        TextSize = 17,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 2,
+    }, header)
+
+    local subtitle = mk("TextLabel", {
+        Size = UDim2.new(1, -140, 0, 18),
+        Position = UDim2.fromOffset(64, 36),
+        BackgroundTransparency = 1,
+        Text = "正在偵測遊戲…",
+        TextColor3 = DIM,
+        Font = Enum.Font.Gotham,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        ZIndex = 2,
+    }, header)
+    UI.subtitle = subtitle
+    	local minBtn = mk("TextButton", {
+		Size = UDim2.fromOffset(26, 26),
+		Position = UDim2.new(1, -62, 0, 18),
+		BackgroundColor3 = CARD,
+		BorderSizePixel = 0,
+		Text = "–",
+		TextColor3 = DIM,
+		TextSize = 16,
+		Font = Enum.Font.GothamBold,
+		AutoButtonColor = false,
+		ZIndex = 3,
+	}, header)
+	corner(minBtn, 8)
+
+	local closeBtn = mk("TextButton", {
+		Size = UDim2.fromOffset(26, 26),
+		Position = UDim2.new(1, -32, 0, 18),
+		BackgroundColor3 = CARD,
+		BorderSizePixel = 0,
+		Text = "×",
+		TextColor3 = DIM,
+		TextSize = 18,
+		Font = Enum.Font.GothamBold,
+		AutoButtonColor = false,
+		ZIndex = 3,
+	}, header)
+	corner(closeBtn, 8)
+
+	mk("Frame", {
+		Size = UDim2.new(1, -32, 0, 1),
+		Position = UDim2.fromOffset(16, 66),
+		BackgroundColor3 = STROKE,
+		BorderSizePixel = 0,
+		ZIndex = 2,
+	}, panel)
+
+	-- 主要內容
+	local body = mk("Frame", {
+		Name = "Body",
+		Size = UDim2.new(1, -32, 1, -82),
+		Position = UDim2.fromOffset(16, 78),
+		BackgroundTransparency = 1,
+		ZIndex = 2,
+	}, panel)
+	UI.body = body
+
+	local detectCard = mk("Frame", {
+		Size = UDim2.new(1, 0, 0, 46),
+		BackgroundColor3 = CARD,
+		BorderSizePixel = 0,
+		ZIndex = 2,
+	}, body)
+	corner(detectCard, 12)
+	stroke(detectCard, STROKE, 1, 0.4)
+
+	local badge = mk("TextLabel", {
+		Size = UDim2.new(1, -120, 1, 0),
+		Position = UDim2.fromOffset(12, 0),
+		BackgroundTransparency = 1,
+		Text = "● 正在偵測…",
+		TextColor3 = DIM,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = 3,
+	}, detectCard)
+	UI.badge = badge
+
+	local reBtn = mk("TextButton", {
+		Size = UDim2.fromOffset(84, 26),
+		Position = UDim2.new(1, -96, 0.5, -13),
+		BackgroundColor3 = CARD2,
+		BorderSizePixel = 0,
+		Text = "重新偵測",
+		TextColor3 = INK,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		AutoButtonColor = false,
+		ZIndex = 3,
+	}, detectCard)
+	corner(reBtn, 8)
+	stroke(reBtn, STROKE, 1, 0.3)
+
+	local autoCard = mk("Frame", {
+		Size = UDim2.new(1, 0, 0, 40),
+		Position = UDim2.fromOffset(0, 56),
+		BackgroundTransparency = 1,
+		ZIndex = 2,
+	}, body)
+
+	local swLabel = mk("TextLabel", {
+		Size = UDim2.new(1, -70, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "切換遊戲時自動更換腳本",
+		TextColor3 = DIM,
+		Font = Enum.Font.Gotham,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 3,
+	}, autoCard)
+
+	local track = mk("Frame", {
+		Size = UDim2.fromOffset(44, 24),
+		Position = UDim2.new(1, -44, 0.5, -12),
+		BackgroundColor3 = CARD2,
+		BorderSizePixel = 0,
+		ZIndex = 3,
+	}, autoCard)
+	corner(track, 12)
+	stroke(track, STROKE, 1, 0.2)
+
+	local knob = mk("Frame", {
+		Size = UDim2.fromOffset(18, 18),
+		Position = UDim2.fromOffset(3, 3),
+		BackgroundColor3 = DIM,
+		BorderSizePixel = 0,
+		ZIndex = 4,
+	}, track)
+	corner(knob, 9)
+
+	local autoSwitch = mk("TextButton", {
+		Size = UDim2.fromOffset(44, 24),
+		Position = UDim2.new(1, -44, 0.5, -12),
+		BackgroundTransparency = 1,
+		Text = "",
+		ZIndex = 5,
+	}, autoCard)
+
+	-- 主要按鈕
+	local autoBtn = mk("TextButton", {
+		Size = UDim2.new(1, 0, 0, 40),
+		Position = UDim2.fromOffset(0, 104),
+		BackgroundColor3 = ACCENT,
+		BorderSizePixel = 0,
+		Text = "啟動已辨識的遊戲",
+		TextColor3 = Color3.fromRGB(8, 10, 18),
+		Font = Enum.Font.GothamBold,
+		TextSize = 14,
+		AutoButtonColor = false,
+		ZIndex = 3,
+	}, body)
+	corner(autoBtn, 12)
+	gradient(autoBtn, ACCENT, ACCENT2, 15)
+	UI.autoBtn = autoBtn
+
+	local list = mk("ScrollingFrame", {
+		Size = UDim2.new(1, 0, 1, -196),
+		Position = UDim2.fromOffset(0, 152),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 4,
+		ScrollBarImageColor3 = STROKE,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		ZIndex = 2,
+	}, body)
+	mk("UIListLayout", {
+		Padding = UDim.new(0, 6),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, list)
+	mk("UIPadding", { PaddingRight = UDim.new(0, 4) }, list)
+
+	local foot = mk("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 30),
+		Position = UDim2.new(0, 0, 1, -34),
+		BackgroundTransparency = 1,
+		Text = "就緒・不會自動開始歌曲",
+		TextColor3 = DIM,
+		Font = Enum.Font.Gotham,
+		TextSize = 11.5,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = 3,
+	}, body)
+	UI.status = foot
+
+	-- 項目清單
+	for index, entry in ipairs(SCRIPTS) do
+		local g = GAMES[entry.game]
+		local row = mk("Frame", {
+			Size = UDim2.new(1, 0, 0, 50),
+			BackgroundColor3 = CARD,
+			BackgroundTransparency = 0.15,
+			BorderSizePixel = 0,
+			LayoutOrder = index,
+			ZIndex = 2,
+		}, list)
+		corner(row, 11)
+		local rowStroke = stroke(row, STROKE, 1, 0.45)
+
+		local accentBar = mk("Frame", {
+			Size = UDim2.new(0, 3, 1, -20),
+			Position = UDim2.fromOffset(0, 10),
+			BackgroundColor3 = g.accent,
+			BorderSizePixel = 0,
+			ZIndex = 3,
+		}, row)
+		corner(accentBar, 2)
+
+		local nameLbl = mk("TextLabel", {
+			Size = UDim2.new(1, -156, 0, 18),
+			Position = UDim2.fromOffset(12, 6),
+			BackgroundTransparency = 1,
+			Text = entry.label .. (entry.star and "  ★" or ""),
+			TextColor3 = INK,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			ZIndex = 3,
+		}, row)
+
+		local descLbl = mk("TextLabel", {
+			Size = UDim2.new(1, -156, 0, 16),
+			Position = UDim2.fromOffset(12, 26),
+			BackgroundTransparency = 1,
+			Text = entry.desc,
+			TextColor3 = DIM,
+			Font = Enum.Font.Gotham,
+			TextSize = 10.5,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			ZIndex = 3,
+		}, row)
+
+		local chip = mk("Frame", {
+			Size = UDim2.fromOffset(44, 18),
+			Position = UDim2.new(1, -140, 0, 8),
+			BackgroundColor3 = g.accent,
+			BackgroundTransparency = 0.78,
+			BorderSizePixel = 0,
+			ZIndex = 3,
+		}, row)
+		corner(chip, 6)
+		mk("TextLabel", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Text = g.short,
+			TextColor3 = g.accent,
+			Font = Enum.Font.GothamBold,
+			TextSize = 10,
+			ZIndex = 4,
+		}, chip)
+
+		local runBtn = mk("TextButton", {
+			Size = UDim2.fromOffset(78, 26),
+			Position = UDim2.new(1, -88, 0.5, -13),
+			BackgroundColor3 = CARD2,
+      			BorderSizePixel = 0,
+			Text = "啟動",
+			TextColor3 = INK,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 12,
+			AutoButtonColor = false,
+			ZIndex = 4,
+		}, row)
+		corner(runBtn, 8)
+		stroke(runBtn, STROKE, 1, 0.3)
+
+		local hover = mk("TextButton", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Text = "",
+			ZIndex = 2,
+		}, row)
+
+		hover.MouseEnter:Connect(function()
+			tween(row, { BackgroundTransparency = 0, BackgroundColor3 = CARD2 }, 0.14)
+			tween(rowStroke, { Color = g.accent, Transparency = 0.35 }, 0.14)
+		end)
+		hover.MouseLeave:Connect(function()
+			if STATE.running ~= entry.file then
+				tween(row, { BackgroundTransparency = 0.15, BackgroundColor3 = CARD }, 0.14)
+				tween(rowStroke, { Color = STROKE, Transparency = 0.45 }, 0.14)
+			end
+		end)
+		hover.MouseButton1Click:Connect(function()
+			requestRun(entry)
+		end)
+		runBtn.MouseButton1Click:Connect(function()
+			requestRun(entry)
+		end)
+		runBtn.MouseEnter:Connect(function()
+			tween(runBtn, { BackgroundColor3 = g.accent }, 0.14)
+			tween(runBtn, { TextColor3 = Color3.fromRGB(8, 10, 18) }, 0.14)
+		end)
+		runBtn.MouseLeave:Connect(function()
+			tween(runBtn, { BackgroundColor3 = CARD2 }, 0.14)
+			tween(runBtn, { TextColor3 = INK }, 0.14)
+		end)
+
+		rowsByFile[entry.file] = { row = row, stroke = rowStroke, button = runBtn }
+	end
+
+	-- 按鈕事件
+	autoBtn.MouseEnter:Connect(function()
+		tween(autoBtn, { Size = UDim2.new(1, 0, 0, 42) }, 0.12)
+	end)
+	autoBtn.MouseLeave:Connect(function()
+		tween(autoBtn, { Size = UDim2.new(1, 0, 0, 40) }, 0.12)
+	end)
+	autoBtn.MouseButton1Click:Connect(function()
+		local key = refreshBadge()
+		local target = key and DEFAULT[key] or nil
+		if not target then
+			toast("無法辨識此遊戲，請從清單選擇項目", WARN)
+			return
+		end
+		runEntry(target, "自動")
+	end)
+
+	reBtn.MouseButton1Click:Connect(function()
+		local key, why = refreshBadge()
+		if key then
+			toast("已辨識：" .. GAMES[key].label .. " (" .. tostring(why) .. ")", OK)
+		else
+			toast("無法辨識此遊戲", WARN)
+		end
+	end)
+
+	local function paintSwitch(on)
+		tween(track, { BackgroundColor3 = on and ACCENT or CARD2 }, 0.14)
+		tween(knob, { Position = UDim2.fromOffset(on and 23 or 3, 3), BackgroundColor3 = on and INK or DIM }, 0.14)
+	end
+	paintSwitch(STATE.autoSwap)
+	autoSwitch.MouseButton1Click:Connect(function()
+		STATE.autoSwap = not STATE.autoSwap
+		paintSwitch(STATE.autoSwap)
+		toast("自動切換已" .. (STATE.autoSwap and "開啟" or "關閉"), DIM)
+	end)
+
+	-- 縮小／關閉
+	local minimized = false
+	minBtn.MouseButton1Click:Connect(function()
+		minimized = not minimized
+		tween(panel, { Size = UDim2.fromOffset(360, minimized and 66 or 420) }, 0.2)
+		body.Visible = not minimized
+		UI.body.Visible = not minimized
+		minBtn.Text = minimized and "+" or "–"
+	end)
+	closeBtn.MouseEnter:Connect(function()
+		tween(closeBtn, { BackgroundColor3 = Color3.fromRGB(70, 34, 42) }, 0.12)
+	end)
+	closeBtn.MouseLeave:Connect(function()
+		tween(closeBtn, { BackgroundColor3 = CARD }, 0.12)
+	end)
+	closeBtn.MouseButton1Click:Connect(function()
+		if ENV.FNFLoaderHub and ENV.FNFLoaderHub.destroy then
+			ENV.FNFLoaderHub.destroy()
+		end
+	end)
+
+	-- 拖曳視窗
+	local dragging, dragStart, startPos = false, nil, nil
+	header.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = panel.Position
+		end
+	end)
+	UIS.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			panel.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end)
+	UIS.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+
+	-- 提示訊息
+	local toastFrame = mk("TextLabel", {
+		Name = "Toast",
+		Size = UDim2.fromOffset(340, 34),
+		Position = UDim2.new(0.5, 0, 1, 8),
+		AnchorPoint = Vector2.new(0.5, 1),
+		BackgroundColor3 = Color3.fromRGB(15, 20, 32),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = INK,
+		TextTransparency = 1,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12.5,
+		ZIndex = 90,
+	}, gui)
+	corner(toastFrame, 10)
+	stroke(toastFrame, STROKE, 1, 0.2)
+	UI.toast = toastFrame
+
+	refreshBadge()
+	setStatus("就緒・不會自動開始歌曲", DIM)
+end
+
+-- ---------------------------------------------------------------- 背景監控
+
+local guardConn, autoConn
+
+local function startLoop()
+	if guardConn then
+		guardConn:Disconnect()
+		guardConn = nil
+	end
+	if not STATE.enabled then
+		return
+	end
+	guardConn = RunService.Heartbeat:Connect(function()
+		if not STATE.enabled or STATE.busy then
+			return
+		end
+		local now = os.clock()
+		if now - STATE.lastDetect < 1.5 then
+			return
+		end
+		STATE.lastDetect = now
+		local before = STATE.game
+		local key = refreshBadge()
+		if STATE.autoSwap and STATE.running and key and key ~= before and now - STATE.lastSwap > 4 then
+			local runningGame = entryGameOf(STATE.running)
+			if runningGame and runningGame ~= key and DEFAULT[key] then
+				toast("遊戲已切換・正在啟動 " .. DEFAULT[key].label, ACCENT)
+				runEntry(DEFAULT[key], "切換遊戲")
+			end
+		end
+	end)
+end
+
+buildUI()
+startLoop()
+
+ENV.FNFLoaderHub = {
+	scripts = SCRIPTS,
+	run = function(fileOrLabel)
+		for _, s in ipairs(SCRIPTS) do
+			if s.file == fileOrLabel or s.label == fileOrLabel then
+				requestRun(s)
+				return true
+			end
+		end
+		return false
+	end,
+	auto = function()
+		local key = refreshBadge()
+		local target = key and DEFAULT[key] or nil
+		if target then
+			runEntry(target, "api")
+			return true
+		end
+		return false
+	end,
+	detect = function()
+		return refreshBadge()
+	end,
+	start = function()
+		STATE.enabled = true
+		if UI.gui then
+			UI.gui.Enabled = true
+		end
+		startLoop()
+	end,
+	stop = function()
+		STATE.enabled = false
+		if UI.gui then
+			UI.gui.Enabled = false
+		end
+		if guardConn then
+			guardConn:Disconnect()
+			guardConn = nil
+		end
+	end,
+	toggle = function()
+		if STATE.enabled then
+			ENV.FNFLoaderHub.stop()
+		else
+			ENV.FNFLoaderHub.start()
+		end
+	end,
+	destroy = function()
+		STATE.enabled = false
+		if guardConn then
+			guardConn:Disconnect()
+			guardConn = nil
+		end
+		if rainbowConn then
+			rainbowConn:Disconnect()
+			rainbowConn = nil
+		end
+		pcall(function()
+			if UI.gui then
+				UI.gui:Destroy()
+			end
+		end)
+		ENV.FNFLoaderHub = nil
+	end,
+}
+
+return "FNF 自動遊玩中心已載入"
